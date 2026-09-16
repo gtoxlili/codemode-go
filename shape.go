@@ -21,8 +21,10 @@ import (
 //
 // Notation, kept short to cost few tokens: a bare name is a string; anything
 // else is annotated (`num`, `bool`, `timestamp`, `…` for unknown); `?` marks an
-// omitempty field. Depth is capped at 3 and length at 240 characters, truncated
-// with brackets closed so the hint still parses.
+// omitempty field. Depth is capped at 3 and length at 240 characters — the cap
+// counts characters, not bytes, and includes the ellipsis and the closing
+// brackets the truncation appends, so the hint never exceeds it and never ends
+// in half a multi-byte character (it is JSON-encoded into a tool description).
 //
 // Returns the empty string for a type the notation has nothing to say about: an
 // opaque payload (json.RawMessage, []byte, any), or a struct whose every field
@@ -37,26 +39,47 @@ func ReturnShapeOf(t reflect.Type) string {
 	if s == "" || s == "…" || s == "{…}" || s == "{}" {
 		return ""
 	}
-	if len(s) > maxShapeLen {
-		s = s[:maxShapeLen] + "…"
-		var stack []byte
-		for _, r := range s {
-			switch r {
-			case '{':
-				stack = append(stack, '}')
-			case '[':
-				stack = append(stack, ']')
-			case '}', ']':
-				if len(stack) > 0 {
-					stack = stack[:len(stack)-1]
-				}
+	return capShape(s, maxShapeLen)
+}
+
+// capShape truncates s to at most limit characters, ellipsis and closing
+// brackets included. The cut point moves left until the closers it needs fit
+// too, so a cut landing inside deep nesting never pushes the result over.
+func capShape(s string, limit int) string {
+	runes := []rune(s)
+	if len(runes) <= limit {
+		return s
+	}
+	cut := limit - 1 // room for the ellipsis
+	for {
+		closers := unclosedBrackets(runes[:cut])
+		if over := cut + 1 + len(closers) - limit; over > 0 {
+			cut -= over
+			continue
+		}
+		return string(runes[:cut]) + "…" + closers
+	}
+}
+
+// unclosedBrackets returns the closers, innermost first, that would balance s.
+func unclosedBrackets(s []rune) string {
+	var stack []byte
+	for _, r := range s {
+		switch r {
+		case '{':
+			stack = append(stack, '}')
+		case '[':
+			stack = append(stack, ']')
+		case '}', ']':
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
 			}
 		}
-		for i := len(stack) - 1; i >= 0; i-- {
-			s += string(stack[i])
-		}
 	}
-	return s
+	for i, j := 0, len(stack)-1; i < j; i, j = i+1, j-1 {
+		stack[i], stack[j] = stack[j], stack[i]
+	}
+	return string(stack)
 }
 
 const (

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 type hit struct {
@@ -73,16 +74,48 @@ func TestReturnShapeStopsAtSelfReference(t *testing.T) {
 	}
 }
 
+// The cap is a promise to the tool description the hint is JSON-encoded into:
+// at most 240 characters all in, and always valid UTF-8. Bytes are the wrong
+// unit — a CJK field name is three bytes per character, and a byte-indexed cut
+// can land inside one of them.
 func TestReturnShapeIsBounded(t *testing.T) {
+	// Every field is a nested list so the rendered shape runs well past the cap
+	// and the cut lands inside brackets — a flat list of strings stays under
+	// 240 and would never exercise the truncation.
 	type wide struct {
-		A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T string
-		AA, BB, CC, DD, EE, FF, GG, HH, II, JJ, KK, LL, MM         string
+		A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T []hit
+		AA, BB, CC, DD, EE, FF, GG, HH, II, JJ, KK, LL, MM         []hit
 	}
-	got := ReturnShape[wide]()
-	if len(got) > maxShapeLen+8 {
-		t.Fatalf("shape hint should be capped, got %d chars", len(got))
+	type cjk struct {
+		One   []wide `json:"阿尔法字段名称很长很长很长很长"`
+		Two   []wide `json:"贝塔字段名称很长很长很长很长很长"`
+		Three []wide `json:"伽马字段名称很长很长很长很长很长"`
+		Four  []wide `json:"德尔塔字段名称很长很长很长很长"`
 	}
-	if !strings.HasSuffix(got, "}") {
-		t.Fatalf("truncation should close its brackets, got %q", got)
+	for name, got := range map[string]string{"ascii": ReturnShape[wide](), "cjk": ReturnShape[cjk]()} {
+		if n := utf8.RuneCountInString(got); n > maxShapeLen {
+			t.Errorf("%s: shape hint is capped at %d characters, got %d: %q", name, maxShapeLen, n, got)
+		}
+		if !utf8.ValidString(got) {
+			t.Errorf("%s: truncation cut a multi-byte character in half: %q", name, got)
+		}
+		if !strings.Contains(got, "…") {
+			t.Errorf("%s: a truncated hint must say so: %q", name, got)
+		}
+		if !strings.HasSuffix(got, "}") {
+			t.Errorf("%s: truncation should close its brackets, got %q", name, got)
+		}
+		var depth int
+		for _, r := range got {
+			switch r {
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+			}
+		}
+		if depth != 0 {
+			t.Errorf("%s: brackets are unbalanced by %d in %q", name, depth, got)
+		}
 	}
 }
