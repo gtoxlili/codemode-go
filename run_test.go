@@ -184,10 +184,55 @@ console.log([1,2,3]);
 	}
 }
 
+// contract: README.md "Failures" — a program that does not parse fails as an
+// exception whose message names the language and locates each error in the
+// program's own line:column; an error the parser only meets at the wrapper's
+// closing brace is "unexpected end of program", never a wrapper token.
 func TestRunSyntaxErrorIsException(t *testing.T) {
 	_, failure := mustFail(t, `const x = {`, nil, fastLimits())
-	if failure.Kind != FailureException || !strings.Contains(failure.Message, "SyntaxError") {
+	if failure.Kind != FailureException || failure.Message != "the program is not valid JavaScript: unexpected end of program" {
 		t.Fatalf("got %+v", failure)
+	}
+}
+
+// repro: a production session (2026-09-26) in which the model fed this Python
+// program to the JavaScript engine 139 times; every error said "Line 2:6" for
+// what is line 1 column 6 of the program, and never named the language.
+func TestRunSyntaxErrorPositionsAreTheProgramsOwn(t *testing.T) {
+	python := "from docx import Document\ndoc = Document('/x.docx')\nfor para in doc.paragraphs:\n    print(para.text)"
+	_, failure := mustFail(t, python, nil, fastLimits())
+	if !strings.HasPrefix(failure.Message, "the program is not valid JavaScript: line 1:6: Unexpected identifier; ") {
+		t.Fatalf("got %+v", failure)
+	}
+	// Past the first line the prefix has nothing to correct: the column is
+	// the parser's own.
+	_, failure = mustFail(t, "const ok = 1;\nconst bad = ;", nil, fastLimits())
+	if failure.Message != "the program is not valid JavaScript: line 2:13: Unexpected token ;; unexpected end of program" {
+		t.Fatalf("got %+v", failure)
+	}
+	// A compile-stage error (past parsing) carries a position too.
+	_, failure = mustFail(t, "let a = 1;\nlet a = 2;", nil, fastLimits())
+	if failure.Message != "the program is not valid JavaScript: line 2:5: Identifier 'a' has already been declared" {
+		t.Fatalf("got %+v", failure)
+	}
+}
+
+// contract: README.md "Failures" — frames of the program itself are labeled
+// `program` and carry the program's own line:column, on the first line too, and
+// the stack ends at the program's outermost frame: nothing of the wrapper shows.
+func TestRunStackFramesUseProgramCoordinates(t *testing.T) {
+	_, failure := mustFail(t, "function f() {\n  return undefinedVar + 1;\n}\nconst r = f();\nreturn r;", nil, fastLimits())
+	want := "ReferenceError: undefinedVar is not defined\n\tat f (program:2:10(1))\n\tat program:4:12(5)\n"
+	if failure.Message != want {
+		t.Fatalf("got %q, want %q", failure.Message, want)
+	}
+	_, failure = mustFail(t, "return await tools.nope({})", nil, fastLimits())
+	if !strings.Contains(failure.Message, "\tat program:1:24(") {
+		t.Fatalf("line-1 column not the program's own: %q", failure.Message)
+	}
+	_, failure = mustFail(t, "await sleep(1);\nthrow new TypeError('after await');", nil, fastLimits())
+	if !strings.Contains(failure.Message, "\tat program:2:7(") {
+		t.Fatalf("got %q", failure.Message)
 	}
 }
 

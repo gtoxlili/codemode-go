@@ -293,6 +293,8 @@ A failed run reports a kind, and each kind maps to one thing the model can do ab
 | `too-many-calls` | nothing; the run was stopped on purpose |
 | `aborted` | nothing; the caller canceled |
 
+A program that does not parse is an `exception` whose message starts with `the program is not valid JavaScript` and locates the first few errors as `line:column` in the program's own text; a program that ends inside an open construct reports `unexpected end of program`. A thrown error comes back with its JavaScript stack, in which the program's own frames are labeled `program` with the program's line and column and the stack ends at the program's outermost frame.
+
 A sub-call that fails does not fail the run: it rejects with a `ToolCallError` the program can catch, so one dead source does not throw away the work already done. A call fired without `await` still runs, and if it fails its rejection shows up as an `[unhandled rejection]` log line rather than evaporating.
 
 ## Scheduling

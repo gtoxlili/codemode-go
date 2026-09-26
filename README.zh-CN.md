@@ -293,6 +293,8 @@ code mode 的各类实现常被当作同一类事物比较,实际上它们处于
 | `too-many-calls` | 无需修正,这是有意中止 |
 | `aborted` | 无需修正,调用方已取消 |
 
+程序无法解析时归为 `exception`,错误正文以 `the program is not valid JavaScript` 开头,并按程序自身的 `行:列` 列出前几处错误;程序在某个未闭合的结构中结束时报 `unexpected end of program`。抛出的错误带 JavaScript 调用栈,其中程序自身的帧标为 `program`、行列以程序文本为准,栈止于程序最外层的帧。
+
 单个子调用失败不会判定整次运行失败:它 reject 为程序可 catch 的 `ToolCallError`,一个数据源不可用不至于丢弃已完成的工作。未 `await` 的调用照常执行,失败时以 `[unhandled rejection]` 日志行呈现,不会静默消失。
 
 ## 调度

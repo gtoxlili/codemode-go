@@ -5,14 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"runtime"
 	"runtime/metrics"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/dop251/goja"
+	"github.com/dop251/goja/parser"
 	"github.com/dop251/goja_nodejs/eventloop"
 )
 
@@ -233,8 +236,9 @@ func Run(ctx context.Context, code string, bindings []Binding, limits Limits, op
 	}()
 
 	// mkToolCallErr is a JS-side factory: ToolCallError is a class, and a class
-	// constructor has to be called with new.
-	var mkToolCallErr goja.Value
+	// constructor has to be called with new. settleProgram is the prelude's
+	// then-chain around the program's promise.
+	var mkToolCallErr, settleProgram goja.Value
 
 	// runOnLoop wraps everything posted to the loop thread with one recovery
 	// point. goja reports host misuse and internal defects as panics, and
@@ -262,6 +266,10 @@ func Run(ctx context.Context, code string, bindings []Binding, limits Limits, op
 			return
 		}
 		vm.SetMaxCallStackSize(limits.MaxCallDepth)
+		// goja's default source map loader reads the file named by a trailing
+		// `//# sourceMappingURL=` comment from the filesystem. A program has no
+		// filesystem, so nothing it writes may make the engine open one.
+		vm.SetParserOptions(parser.WithDisableSourceMaps)
 
 		// A sub-call the program never awaited and never caught — a
 		// fire-and-forget write that failed is the usual case — must not
@@ -409,6 +417,7 @@ func Run(ctx context.Context, code string, bindings []Binding, limits Limits, op
 				msg = friendly
 			} else {
 				kind = FailureException
+				msg = programColumns(msg)
 			}
 			finish(engineResult{res: Result{Logs: logs.snapshot()}, failed: &Failure{Kind: kind, Message: msg}})
 			return goja.Undefined()
@@ -419,24 +428,45 @@ func Run(ctx context.Context, code string, bindings []Binding, limits Limits, op
 			return
 		}
 		mkToolCallErr = vm.Get("__mkToolCallError")
+		settleProgram = vm.Get("__settle")
 
-		// The wrapper adds exactly one line, so compile errors report line
-		// numbers one higher than the source. The rejection handler recognizes
-		// the budget sentinels first: an Interrupt cannot be caught by the
-		// program but does arrive here as a rejection, and it is a timeout, not
-		// an exception. The fulfilled value crosses the bridge as the JSON
-		// string it serializes to — the string both validates losslessness and
-		// IS the result (see __fulfill); stringify returning undefined means a
-		// bare function/symbol, which is not lossless JSON either.
-		wrapped := "(async () => {\n" + code + "\n})().then(\n" +
-			"  (v) => { if (v === undefined) { __bridge.fulfillEmpty(); return; } " +
-			"let s; try { s = JSON.stringify(v); } catch (e) { __bridge.invalidReturn(String(e)); return; } " +
-			"if (s === undefined) { __bridge.invalidReturn('the value serializes to undefined'); return; } " +
-			"__bridge.fulfill(s); },\n" +
-			"  (e) => __bridge.programError(e == null ? 'null or undefined thrown' : " +
-			"String((e && e.stack) || e)),\n" +
-			");"
-		if _, err := vm.RunString(wrapped); err != nil {
+		// The prefix shares the program's first line, so every line number the
+		// model sees — in a parse error or a stack frame — is the program's own.
+		// Only a column on line 1 includes the prefix; syntaxFailure and
+		// programColumns correct for it. The source evaluates to the async
+		// function itself: calling it and settling its promise happens from
+		// here and in the prelude, so a stack trace ends at the program's last
+		// frame instead of at a wrapper line past its end.
+		//
+		// Parse and compile are two visible steps instead of RunString: goja
+		// flattens parse errors into one string before wrapping them in a JS
+		// SyntaxError, and the structured positions are what syntaxFailure
+		// reports in the program's coordinates.
+		tree, err := parser.ParseFile(nil, programName, programPrefix+code+"\n})", 0, parser.WithDisableSourceMaps)
+		if err != nil {
+			finish(engineResult{res: Result{Logs: logs.snapshot()}, failed: &Failure{Kind: FailureException, Message: syntaxFailure(err, code)}})
+			return
+		}
+		program, err := goja.CompileAST(tree, false)
+		if err != nil {
+			finish(engineResult{res: Result{Logs: logs.snapshot()}, failed: &Failure{Kind: FailureException, Message: syntaxFailure(err, code)}})
+			return
+		}
+		fn, err := vm.RunProgram(program)
+		if err == nil {
+			// Called from here, not from JavaScript, so the call itself adds no
+			// frame to the program's stack traces.
+			run, _ := goja.AssertFunction(fn)
+			var promise goja.Value
+			if promise, err = run(goja.Undefined()); err == nil {
+				settle, _ := goja.AssertFunction(settleProgram)
+				_, err = settle(goja.Undefined(), promise)
+			}
+		}
+		if err != nil {
+			// Only what try/catch cannot see arrives here: a budget interrupt or
+			// a blown call stack in the synchronous part of the program. A thrown
+			// error is a rejection and reaches __programError instead.
 			msg := err.Error()
 			kind, friendly, marked := markKind(msg)
 			switch {
@@ -469,6 +499,13 @@ func Run(ctx context.Context, code string, bindings []Binding, limits Limits, op
 // global lexical environment, so a program that knows the name CAN still
 // reference it — hiding is against enumeration, not naming. Anything reachable
 // through it therefore validates its inputs (see __fulfill).
+//
+// __settle is the then-chain Run wraps around the program's promise. The
+// fulfilled value crosses the bridge as the JSON string it serializes to — the
+// string both validates losslessness and IS the result (see __fulfill);
+// stringify returning undefined means a bare function/symbol, which is not
+// lossless JSON either. A rejection is reported with its stack; the budget
+// sentinels are recognized on the Go side (__programError).
 const prelude = `const __bridge = {
   call: __call, log: __log, fulfill: __fulfill, fulfillEmpty: __fulfillEmpty,
   invalidReturn: __invalidReturn, programError: __programError, names: __toolNames,
@@ -507,7 +544,104 @@ for (const n of __bridge.names) {
     });
   };
 }
-const __mkToolCallError = (t, m) => new ToolCallError(t, m);`
+const __mkToolCallError = (t, m) => new ToolCallError(t, m);
+const __settle = (p) => p.then(
+  (v) => {
+    if (v === undefined) { __bridge.fulfillEmpty(); return; }
+    let s;
+    try { s = JSON.stringify(v); } catch (e) { __bridge.invalidReturn(String(e)); return; }
+    if (s === undefined) { __bridge.invalidReturn('the value serializes to undefined'); return; }
+    __bridge.fulfill(s);
+  },
+  (e) => __bridge.programError(e == null ? 'null or undefined thrown' : String((e && e.stack) || e)),
+);`
+
+// programName labels the program's own frames in a stack trace, so the model
+// can tell them from the prelude's. programPrefix opens the async function the
+// program becomes the body of; it is kept on the program's first line on
+// purpose (see the wrapping in Run).
+const (
+	programName   = "program"
+	programPrefix = "(async () => {"
+)
+
+// lineOneFrame matches a stack frame goja rendered on the program's first line,
+// in both shapes it uses: "at program:1:C(pc)" and "at f (program:1:C(pc))".
+var lineOneFrame = regexp.MustCompile(`(?m)^(\s*at (?:[^\n]* \()?program:1:)(\d+)`)
+
+// programColumns rewrites the column of every stack frame on the program's
+// first line to the program's own coordinates. A stack is a string by the time
+// it reaches the bridge — goja keeps no structured frames on an Error object —
+// so this is the one place the wrapper prefix is subtracted after the fact.
+func programColumns(stack string) string {
+	return lineOneFrame.ReplaceAllStringFunc(stack, func(frame string) string {
+		m := lineOneFrame.FindStringSubmatch(frame)
+		column, _ := strconv.Atoi(m[2])
+		if column <= len(programPrefix) {
+			return frame
+		}
+		return m[1] + strconv.Itoa(column-len(programPrefix))
+	})
+}
+
+// syntaxFailure renders a parse or compile error from its structured position
+// rather than from goja's text, which doubles the "SyntaxError:" prefix, calls
+// the file "(anonymous)", shows one error and only counts the rest, and knows
+// nothing about the wrapper. The message names the language, because a program
+// in the wrong language is the one syntax failure the model cannot diagnose from
+// "Unexpected identifier" alone. Positions are the program's own: lines already
+// match, the line-1 column is corrected for the prefix, and an error past the
+// last line — an unclosed brace meeting the wrapper's closing — is reported at
+// the end of the program.
+func syntaxFailure(err error, code string) string {
+	type located struct {
+		line, column int
+		message      string
+	}
+	var found []located
+	var list parser.ErrorList
+	var compiled *goja.CompilerSyntaxError
+	switch {
+	case errors.As(err, &list):
+		for _, e := range list {
+			found = append(found, located{e.Position.Line, e.Position.Column, e.Message})
+		}
+	case errors.As(err, &compiled) && compiled.File != nil:
+		pos := compiled.File.Position(compiled.Offset)
+		found = append(found, located{pos.Line, pos.Column, compiled.Message})
+	default:
+		return "the program is not valid JavaScript: " + err.Error()
+	}
+
+	const shown = 3
+	lines := strings.Count(code, "\n") + 1
+	var parts []string
+	hidden, unterminated := 0, false
+	for _, e := range found {
+		switch {
+		case e.line > lines:
+			// The parser was still inside a program construct when it met the
+			// wrapper's closing brace; the token it names belongs to the
+			// wrapper, so only the fact that the program ended there is reported.
+			unterminated = true
+		case len(parts) == shown:
+			hidden++
+		default:
+			column := e.column
+			if e.line == 1 {
+				column -= len(programPrefix)
+			}
+			parts = append(parts, fmt.Sprintf("line %d:%d: %s", e.line, column, e.message))
+		}
+	}
+	if hidden > 0 {
+		parts[len(parts)-1] += fmt.Sprintf(" (and %d more)", hidden)
+	}
+	if unterminated {
+		parts = append(parts, "unexpected end of program")
+	}
+	return "the program is not valid JavaScript: " + strings.Join(parts, "; ")
+}
 
 func isStackOverflow(err error) bool {
 	var soe *goja.StackOverflowError
