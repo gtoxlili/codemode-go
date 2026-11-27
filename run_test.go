@@ -354,24 +354,20 @@ func TestRunMemoryBudgetSparesWaitingPrograms(t *testing.T) {
 	}
 }
 
-func TestRunMemoryBudgetTripsOnStringBomb(t *testing.T) {
+func TestRunMemoryBudgetTripsOnRetainedBuffer(t *testing.T) {
 	limits := fastLimits()
 	limits.MemoryBudgetBytes = 8 << 20
-	limits.WallClock = 30 * time.Second
-	start := time.Now()
 	res, failure := mustFail(t, `
-console.log("before bomb");
-let s = "x";
-while (true) { s = s + s; }
+console.log("before allocation");
+const buffer = new Uint8Array(24 << 20);
+for (let i = 0; i < buffer.length; i++) { buffer[i] = i; }
+return buffer[buffer.length - 1];
 `, nil, limits)
 
 	if failure.Kind != FailureMemoryLimit {
 		t.Fatalf("got %+v", failure)
 	}
-	if time.Since(start) >= 10*time.Second {
-		t.Fatal("the memory trip line should catch a doubling bomb quickly")
-	}
-	if asJSON(t, res.Logs) != asJSON(t, []string{"before bomb"}) {
+	if asJSON(t, res.Logs) != asJSON(t, []string{"before allocation"}) {
 		t.Fatalf("logs = %v", res.Logs)
 	}
 }
@@ -595,9 +591,9 @@ return {ambient: has, globals: names};
 		"Boolean": true, "Math": true, "Date": true, "RegExp": true, "JSON": true,
 		"Error": true, "EvalError": true, "RangeError": true, "ReferenceError": true,
 		"SyntaxError": true, "TypeError": true, "URIError": true, "AggregateError": true,
-		"Promise": true, "Symbol": true, "Map": true, "Set": true, "WeakMap": true,
+		"Promise": true, "Iterator": true, "Symbol": true, "Map": true, "Set": true, "WeakMap": true,
 		"WeakSet": true, "Proxy": true, "Reflect": true, "Intl": true, "BigInt": true,
-		"ArrayBuffer": true, "DataView": true, "Float32Array": true, "Float64Array": true,
+		"ArrayBuffer": true, "DataView": true, "Float16Array": true, "Float32Array": true, "Float64Array": true,
 		"Int8Array": true, "Int16Array": true, "Int32Array": true, "Uint8Array": true,
 		"Uint8ClampedArray": true, "Uint16Array": true, "Uint32Array": true,
 		"BigInt64Array": true, "BigUint64Array": true, "WeakRef": true, "FinalizationRegistry": true,

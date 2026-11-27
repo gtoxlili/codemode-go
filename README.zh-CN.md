@@ -76,7 +76,7 @@ return {found: worst.length};
 go get github.com/gtoxlili/codemode-go
 ```
 
-需要 Go 1.25 以上。核心是纯 Go 的 goja 方案:[goja](https://github.com/dop251/goja) 本身,加上为其提供事件循环的 `goja_nodejs`,除这两项外没有其他依赖。不需要 cgo、Node、Deno,不启动子进程,不依赖容器。
+需要 Go 1.26 以上。核心是纯 Go 的 goja 方案:[goja](https://github.com/dop251/goja) 本身,加上为其提供事件循环的 `goja_nodejs`,除这两项外没有其他依赖。不需要 cgo、Node、Deno,不启动子进程,不依赖容器。
 
 ## 用法
 

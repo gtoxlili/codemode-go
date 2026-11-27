@@ -76,7 +76,7 @@ It is built to sit alongside direct tool calls rather than replace them. Most tu
 go get github.com/gtoxlili/codemode-go
 ```
 
-Go 1.25+. The core is pure Go on the [goja](https://github.com/dop251/goja) stack — goja itself plus `goja_nodejs` for its event loop, and nothing beyond those two. No cgo, no Node, no Deno, no subprocess, no container.
+Go 1.26+. The core is pure Go on the [goja](https://github.com/dop251/goja) stack — goja itself plus `goja_nodejs` for its event loop, and nothing beyond those two. No cgo, no Node, no Deno, no subprocess, no container.
 
 ## Use
 

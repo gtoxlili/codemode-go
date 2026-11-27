@@ -187,8 +187,8 @@ func Run(ctx context.Context, code string, bindings []Binding, limits Limits, op
 	// brief idle inside an active window, which is harmless. Memory is a
 	// process-wide number, so allocation elsewhere during an active window still
 	// counts — leave headroom.
+	baseHeap := sampleHeapObjects()
 	go func() {
-		baseHeap := sampleHeapObjects()
 		var busy time.Duration
 		var lastConfirmGC time.Time
 		tick := time.NewTicker(50 * time.Millisecond)
@@ -604,7 +604,8 @@ func syntaxFailure(err error, code string) string {
 	switch {
 	case errors.As(err, &list):
 		for _, e := range list {
-			found = append(found, located{e.Position.Line, e.Position.Column, e.Message})
+			pos := e.File.Position(e.Offset)
+			found = append(found, located{pos.Line, pos.Column, e.Message})
 		}
 	case errors.As(err, &compiled) && compiled.File != nil:
 		pos := compiled.File.Position(compiled.Offset)
