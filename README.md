@@ -258,7 +258,7 @@ Plus the JavaScript built-ins. No filesystem, no network, no `require`, no `proc
 
 Capability omission is the real boundary here. The rest, stated plainly: **this is not a security sandbox.** The program runs in-process on goja, which has no per-VM memory ceiling and no instruction counter, so the wall clock, the compute budget and the memory trip line are sampled every 50ms and enforced with goja's `Interrupt`.
 
-Sampling sets how precisely those fire, not how soon. An allocation bomb crosses the memory line almost at once — a doubling string dies in about 200ms under the default 256MB — while a loop that only computes runs until its compute budget is gone, two minutes by default. Both of those are what a model writes by accident. Neither stops someone who controls the program and is trying.
+The memory check runs while JavaScript is active and confirms retained heap growth after garbage collection. A compute-only loop can run until it uses its compute budget, two minutes by default.
 
 ## Limits
 
